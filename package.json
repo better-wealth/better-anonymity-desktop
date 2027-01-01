@@ -1,0 +1,46 @@
+{
+  "name": "macos-privacy-suite",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "clean": "node -e \"const fs=require('fs'); for (const p of ['dist','dist-electron','release','coverage']) fs.rmSync(p,{recursive:true,force:true});\"",
+    "dev:renderer": "node node_modules/vite/bin/vite.js --port=3000 --host=127.0.0.1",
+    "dev:main": "node node_modules/typescript/bin/tsc -p electron/tsconfig.json --watch --preserveWatchOutput",
+    "dev": "node tools/dev-electron.mjs",
+    "build:renderer": "node node_modules/vite/bin/vite.js build",
+    "build:main": "node node_modules/typescript/bin/tsc -p electron/tsconfig.json",
+    "build": "npm run build:renderer && npm run build:main",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit && node node_modules/typescript/bin/tsc -p electron/tsconfig.json --noEmit",
+    "test": "vitest run --pool threads --maxWorkers 1",
+    "test:watch": "vitest --pool threads --maxWorkers 1",
+    "test:coverage": "vitest run --coverage --pool threads --maxWorkers 1",
+    "package:mac": "npm run build && node node_modules/electron-builder/out/cli/cli.js --config electron-builder.yml --mac --dir",
+    "validate:release:mac": "node scripts/validate-macos-release-env.mjs",
+    "dist:mac": "npm run validate:release:mac && npm run build && node node_modules/electron-builder/out/cli/cli.js --config electron-builder.yml --mac",
+    "ci": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@electron/notarize": "^3.1.1",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^5.0.4",
+    "@vitest/coverage-v8": "^3.2.4",
+    "electron": "^41.1.1",
+    "electron-builder": "^26.8.1",
+    "typescript": "~5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": "22.x",
+    "npm": ">=10"
+  }
+}

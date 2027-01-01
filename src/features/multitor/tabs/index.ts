@@ -1,0 +1,10 @@
+export { BridgeConfigTab } from './BridgeConfigTab';
+export { ConfigEditorTab } from './ConfigEditorTab';
+export { ConfiguratorTab } from './ConfiguratorTab';
+export { ConnectionTestTab } from './ConnectionTestTab';
+export { DashboardTab } from './DashboardTab';
+export { HaproxyTab } from './HaproxyTab';
+export { InstallTab } from './InstallTab';
+export { LogsTab } from './LogsTab';
+export { NetworkPfTab } from './NetworkPfTab';
+export { WorkspacesTab } from './WorkspacesTab';

@@ -1,0 +1,34 @@
+appId: com.betterwealth.better-anonymity-desktop
+productName: Better Anonymity Desktop
+asar: true
+afterSign: scripts/notarize.mjs
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+extraResources:
+  - from: backends
+    to: backends
+    filter:
+      - '**/*'
+      - '!**/__pycache__/**'
+      - '!**/*.pyc'
+directories:
+  output: release
+  buildResources: build
+mac:
+  category: public.app-category.utilities
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.inherit.plist
+  target:
+    - target: dir
+      arch:
+        - universal
+    - target: zip
+      arch:
+        - universal
+    - target: dmg
+      arch:
+        - universal
