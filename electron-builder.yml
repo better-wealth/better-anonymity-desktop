@@ -6,13 +6,6 @@ files:
   - dist/**/*
   - dist-electron/**/*
   - package.json
-extraResources:
-  - from: backends
-    to: backends
-    filter:
-      - '**/*'
-      - '!**/__pycache__/**'
-      - '!**/*.pyc'
 directories:
   output: release
   buildResources: build

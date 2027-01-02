@@ -1,13 +1,14 @@
 # Better Anonymity Desktop
 
-Hardened macOS Electron + React desktop control plane for **Anonsurf** and **Multi-Tor**, backed by isolated Python engines and a strict IPC allowlist.
+Hardened macOS Electron + React desktop control plane for **[Better Anonymity](https://github.com/better-wealth/better-anonymity)** — unifying whole-machine **System Routing** and unprivileged **Tor Pools & PAC** over the single canonical `better-anonymity` CLI engine.
 
 ## Architecture & Security Model
 
 - **Unified Electron Shell & Preload Bridge:** Renderer code (`src/`) never spawns processes or reads the filesystem directly; all actions cross a typed preload bridge (`window.privacySuite`).
+- **Single Canonical Engine (`better-anonymity` CLI):** Electron resolves `better-anonymity` (`BETTER_ANONYMITY_BIN`, `/opt/homebrew/bin/better-anonymity`, `/usr/local/bin/better-anonymity`, or sibling dev checkout) and delegates to `better-anonymity routing` and `better-anonymity multitor` — zero duplicated Python backends.
 - **Strict Privilege Separation:**
-  - `anonsurf`: Only explicitly allowlisted system actions (`config-init`, `config-save`, `import-bridges`, `init`, `start`, `stop`, `newnym`, `pfcheck`, `pf-apply`) may request elevation via `electron/backend/core/privileged-allowlist.ts`.
-  - `multitor`: **100% unprivileged** (`PRIVILEGED_ACTIONS.multitor` is empty) — Tor instances, state files (`0o600`), and `launchd` user agents run strictly as the signed-in user.
+  - **System Routing (`routing`):** Only explicitly allowlisted system actions (`config-init`, `config-save`, `import-bridges`, `init`, `start`, `stop`, `newnym`, `pfcheck`, `pf-apply`) may request elevation via `electron/backend/core/privileged-allowlist.ts`.
+  - **Tor Pools (`multitor`):** **100% unprivileged** (`PRIVILEGED_ACTIONS.multitor` is empty) — Tor instances, state files (`0o600`), and `launchd` user agents run strictly as the signed-in user.
 - **Centralized Stream Manager:** `electron/backend/core/stream-manager.ts` + `src/features/shared/useToolStream.ts` manage adaptive polling, duplicate suppression, and clean teardown on window close.
 - **Hardened Config Bundles:** Multi-Tor configurator exports include `multitor.bundle.manifest.json` with schema validation, per-file FNV-1a checksums, byte-length limits, symlink rejection on import, and atomic writes.
 
@@ -20,18 +21,14 @@ better-anonymity-desktop/
     preload.cts
     app/security.ts               # CSP, navigation & permission guards
     backend/
-      core/                       # IPC contract, allowlist, validation, stream manager
-      anonsurf/service.ts         # Anonsurf backend adapter
-      multitor/service.ts         # Multi-Tor backend adapter
+      core/                       # IPC contract, CLI resolver, allowlist, validation, stream manager
+      anonsurf/service.ts         # System Routing adapter -> better-anonymity routing
+      multitor/service.ts         # Tor Pools adapter -> better-anonymity multitor
   src/
     App.tsx
-    features/anonsurf/            # Status, Guide, Advanced, About panels
-    features/multitor/            # Dashboard, Config, HAProxy, Bridges, PF, Logs, Workspaces
+    features/anonsurf/            # System Routing panels
+    features/multitor/            # Tor Pools & PAC panels
     features/shared/              # Shared stream hooks & result views
-  backends/
-    anonsurf/anonsurf.py          # Python Anonsurf engine
-    multitor/multitor_macos.py    # Python Multi-Tor engine
-    tests/test_backends.py        # Python stdlib unit tests
 ```
 
 ## Development & Verification
@@ -64,6 +61,4 @@ npm run dist:mac
 ## CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on `macos-latest`:
-1. `npm ci` + `npm run ci` (TypeScript typecheck, Vitest unit suite, Vite + Electron build)
-2. `python3 -m py_compile` on both Python backends
-3. `python3 -m unittest discover -s backends/tests`
+- `npm ci` + `npm run ci` (TypeScript typecheck, Vitest unit suite, Vite + Electron build)

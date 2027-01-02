@@ -10,48 +10,43 @@ vi.mock('electron', () => ({
 import { buildCommand } from '../service.js';
 
 describe('multitor buildCommand', () => {
-  const python = '/usr/bin/python3';
-  const script = '/app/backends/multitor/multitor_macos.py';
+  const cli = '/opt/homebrew/bin/better-anonymity';
 
-  it('passes --count for init matching multitor_macos.py argparse', () => {
+  it('passes --count for init matching better-anonymity multitor argparse', () => {
     const cmd = buildCommand(
       { tool: 'multitor', action: 'init', payload: { instances: 4 } },
-      python,
-      script,
+      cli,
     );
-    expect(cmd).toEqual([python, script, 'init', '--count', '4']);
+    expect(cmd).toEqual([cli, 'multitor', 'init', '--count', '4']);
   });
 
   it('passes --config for validate when externalConfigPath is provided', () => {
     expect(
       buildCommand(
         { tool: 'multitor', action: 'validate', payload: { externalConfigPath: '/tmp/multitor.json' } },
-        python,
-        script,
+        cli,
       ),
-    ).toEqual([python, script, 'validate', '--config', '/tmp/multitor.json']);
+    ).toEqual([cli, 'multitor', 'validate', '--config', '/tmp/multitor.json']);
 
     expect(
-      buildCommand({ tool: 'multitor', action: 'validate' }, python, script),
-    ).toEqual([python, script, 'validate']);
+      buildCommand({ tool: 'multitor', action: 'validate' }, cli),
+    ).toEqual([cli, 'multitor', 'validate']);
   });
 
   it('drops invalid --service-name on install-launchd and uninstall-launchd', () => {
     expect(
       buildCommand(
         { tool: 'multitor', action: 'install-launchd', payload: { serviceName: 'custom.agent' } },
-        python,
-        script,
+        cli,
       ),
-    ).toEqual([python, script, 'install-launchd']);
+    ).toEqual([cli, 'multitor', 'install-launchd']);
 
     expect(
       buildCommand(
         { tool: 'multitor', action: 'uninstall-launchd', payload: { serviceName: 'custom.agent' } },
-        python,
-        script,
+        cli,
       ),
-    ).toEqual([python, script, 'uninstall-launchd']);
+    ).toEqual([cli, 'multitor', 'uninstall-launchd']);
   });
 
   it('maps policy-resolve payload fields to --app, --host, and --url', () => {
@@ -62,12 +57,11 @@ describe('multitor buildCommand', () => {
           action: 'policy-resolve',
           payload: { app: 'curl', host: 'example.com', url: 'https://example.com/path' },
         },
-        python,
-        script,
+        cli,
       ),
     ).toEqual([
-      python,
-      script,
+      cli,
+      'multitor',
       'policy-resolve',
       '--app',
       'curl',
@@ -82,35 +76,31 @@ describe('multitor buildCommand', () => {
     expect(
       buildCommand(
         { tool: 'multitor', action: 'policy-resolve', payload: { policyName: 'https://archive.org/details' } },
-        python,
-        script,
+        cli,
       ),
-    ).toEqual([python, script, 'policy-resolve', '--url', 'https://archive.org/details']);
+    ).toEqual([cli, 'multitor', 'policy-resolve', '--url', 'https://archive.org/details']);
 
     expect(
       buildCommand(
         { tool: 'multitor', action: 'policy-resolve', payload: { policyName: 'archive.org' } },
-        python,
-        script,
+        cli,
       ),
-    ).toEqual([python, script, 'policy-resolve', '--host', 'archive.org']);
+    ).toEqual([cli, 'multitor', 'policy-resolve', '--host', 'archive.org']);
 
     expect(
       buildCommand(
         { tool: 'multitor', action: 'policy-resolve', payload: { policyName: 'curl' } },
-        python,
-        script,
+        cli,
       ),
-    ).toEqual([python, script, 'policy-resolve', '--app', 'curl']);
+    ).toEqual([cli, 'multitor', 'policy-resolve', '--app', 'curl']);
   });
 
   it('passes through raw args for generic multitor actions', () => {
     expect(
       buildCommand(
         { tool: 'multitor', action: 'status', args: ['--json', '--instance', 'tor1'] },
-        python,
-        script,
+        cli,
       ),
-    ).toEqual([python, script, 'status', '--json', '--instance', 'tor1']);
+    ).toEqual([cli, 'multitor', 'status', '--json', '--instance', 'tor1']);
   });
 });

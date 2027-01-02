@@ -15,10 +15,10 @@ describe('App smoke', () => {
   it('renders the main shell without crashing', () => {
     const markup = renderToStaticMarkup(<App />);
 
-    expect(markup).toContain('Better Anonymity Desktop');
+    expect(markup).toContain('Better Anonymity');
     expect(markup).toContain('Overview');
-    expect(markup).toContain('Anonsurf');
-    expect(markup).toContain('Multi-Tor');
+    expect(markup).toContain('System Routing');
+    expect(markup).toContain('Tor Pools');
     expect(markup).toContain('Preload bridge unavailable');
     expect(markup).toContain('plain Vite browser preview');
   });

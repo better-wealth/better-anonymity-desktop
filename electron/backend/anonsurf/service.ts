@@ -1,7 +1,6 @@
-import path from 'node:path';
-import { app } from 'electron';
 import type { AnonsurfCommandRequest, AnonsurfStreamRequest, AppInfo, BackendDependencyInfo, CommandEnvelope, ToolBackendInfo } from '../core/ipc-contract.js';
-import { pathExists, resolveBinary, resolvePythonBinary, runElevatedCommand, runProcess, shellQuote, stageScriptToTempDir } from '../core/utils.js';
+import { resolveBinary, resolvePythonBinary, runElevatedCommand, runProcess, shellQuote } from '../core/utils.js';
+import { betterAnonymityCliCandidates, resolveBetterAnonymityCli } from '../core/cli-resolver.js';
 import { createBackendError, classifyMessage } from '../core/error-normalization.js';
 import type { NormalizedNativeStreamPayload } from '../core/streams/base.js';
 
@@ -16,26 +15,8 @@ interface AnonsurfBackendResolution {
   notes: string[];
 }
 
-function candidateRoots(): string[] {
-  const appPath = app.getAppPath();
-  const cwd = process.cwd();
-  return [...new Set([appPath, path.resolve(appPath, '..'), cwd, process.resourcesPath])];
-}
-
-function backendCandidates(): string[] {
-  return candidateRoots().flatMap((root) => [
-    path.join(root, 'backends', 'anonsurf', 'anonsurf.py'),
-    path.join(root, 'backend', 'anonsurf.py'),
-  ]);
-}
-
-async function resolveBackendScript(): Promise<string | null> {
-  for (const filePath of backendCandidates()) {
-    if (await pathExists(filePath)) {
-      return filePath;
-    }
-  }
-  return null;
+async function resolveBackendCli(): Promise<string | null> {
+  return resolveBetterAnonymityCli();
 }
 
 async function probeDependencies(): Promise<BackendDependencyInfo[]> {
@@ -61,13 +42,12 @@ async function probeDependencies(): Promise<BackendDependencyInfo[]> {
 }
 
 async function inspectBackend(): Promise<AnonsurfBackendResolution> {
-  const primary = await resolveBackendScript();
-  const dependencies = await probeDependencies();
+  const [primary, dependencies] = await Promise.all([resolveBackendCli(), probeDependencies()]);
   const requiredMissing = dependencies.filter((entry) => !entry.optional && !entry.found);
   const notes: string[] = [];
 
   if (!primary) {
-    notes.push('Expected anonsurf.py in merged backends or legacy backend path.');
+    notes.push('Install better-anonymity (brew tap better-wealth/better-anonymity && brew install better-anonymity) or set BETTER_ANONYMITY_BIN.');
     return { primary, dependencies, status: 'missing_backend', notes };
   }
 
@@ -196,7 +176,7 @@ export async function getAnonsurfBackendInfo(): Promise<ToolBackendInfo> {
     dependencies: inspected.dependencies,
     paths: {
       primary: inspected.primary,
-      alternates: backendCandidates(),
+      alternates: betterAnonymityCliCandidates(),
     },
   };
 }
@@ -209,9 +189,9 @@ export async function runAnonsurfCommand(request: AnonsurfCommandRequest): Promi
       tool: 'anonsurf',
       action: request.action,
       timestamp: new Date().toISOString(),
-      message: 'Anonsurf backend script was not found.',
+      message: 'better-anonymity CLI was not found.',
       warnings: [],
-      error: createBackendError('missing_backend', 'Expected anonsurf.py in merged backends or legacy backend path.'),
+      error: createBackendError('missing_backend', 'Install better-anonymity (brew install better-anonymity) or set BETTER_ANONYMITY_BIN.'),
     };
   }
 
@@ -222,30 +202,9 @@ export async function runAnonsurfCommand(request: AnonsurfCommandRequest): Promi
       tool: 'anonsurf',
       action: request.action,
       timestamp: new Date().toISOString(),
-      message: `Anonsurf backend dependencies are missing: ${missing.join(', ')}`,
+      message: `System Routing dependencies are missing: ${missing.join(', ')}`,
       warnings: inspected.notes,
-      error: createBackendError('missing_dependencies', `Install required tools before running Anonsurf: ${missing.join(', ')}`, inspected.dependencies),
-      meta: {
-        engine: 'python',
-      },
-    };
-  }
-
-  const pythonBinary = await resolvePythonBinary({
-    privileged: Boolean(request.privileged),
-    envOverride: process.env.ANONSURF_PYTHON,
-  });
-  if (!pythonBinary) {
-    return {
-      ok: false,
-      tool: 'anonsurf',
-      action: request.action,
-      timestamp: new Date().toISOString(),
-      message: request.privileged
-        ? 'No trusted python3 binary found in allowlisted system paths for privileged execution.'
-        : 'Python 3 binary was not found.',
-      warnings: [],
-      error: createBackendError('missing_dependencies', 'Install Python 3 in /opt/homebrew/bin, /usr/local/bin, or /usr/bin.'),
+      error: createBackendError('missing_dependencies', `Install required tools before running System Routing: ${missing.join(', ')}`, inspected.dependencies),
       meta: {
         engine: 'python',
       },
@@ -254,12 +213,8 @@ export async function runAnonsurfCommand(request: AnonsurfCommandRequest): Promi
 
   const timeoutMs = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const normalized = await buildArgsForRequest(request);
-  const staged = request.privileged
-    ? await stageScriptToTempDir(inspected.primary, 'anonsurf.py', 'privacy-suite-anonsurf-')
-    : null;
-  const runnableScript = staged ? staged.stagedPath : inspected.primary;
-  const args = ['--json', ...(request.profile ? ['--profile', request.profile] : []), request.action, ...normalized.args];
-  const fullCommand = [pythonBinary, runnableScript, ...args];
+  const args = ['routing', '--json', ...(request.profile ? ['--profile', request.profile] : []), request.action, ...normalized.args];
+  const fullCommand = [inspected.primary, ...args];
   const startedAt = Date.now();
   const cwd = process.env.HOME || process.cwd();
 
@@ -278,7 +233,6 @@ export async function runAnonsurfCommand(request: AnonsurfCommandRequest): Promi
     };
     return envelope;
   } finally {
-    await staged?.cleanup();
     await normalized.cleanup?.();
   }
 }
@@ -311,7 +265,7 @@ export async function resolveAnonsurfNativeStream(request: AnonsurfStreamRequest
   }
 
   const intervalSeconds = Math.max(1, Math.round((request.intervalMs ?? (request.kind === 'logs' ? 4_000 : 5_000)) / 1000));
-  const args = ['--json', ...(request.profile ? ['--profile', request.profile] : [])];
+  const args = ['routing', '--json', ...(request.profile ? ['--profile', request.profile] : [])];
 
   if (request.kind === 'logs') {
     const lineCount = Number.parseInt(request.args?.[1] ?? '120', 10);
@@ -320,14 +274,9 @@ export async function resolveAnonsurfNativeStream(request: AnonsurfStreamRequest
     args.push('status', '--json-stream', '--interval', String(intervalSeconds));
   }
 
-  const pythonBinary = await resolvePythonBinary({ envOverride: process.env.ANONSURF_PYTHON });
-  if (!pythonBinary) {
-    return null;
-  }
-
   return {
-    command: pythonBinary,
-    args: [inspected.primary, ...args],
+    command: inspected.primary,
+    args,
     cwd: process.env.HOME || process.cwd(),
     env: {
       ...process.env,
