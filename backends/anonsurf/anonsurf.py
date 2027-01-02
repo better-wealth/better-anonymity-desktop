@@ -443,8 +443,22 @@ def parse_policy(parser: configparser.ConfigParser, name: str) -> PolicyPreset:
     )
 
 
-def load_effective_config(requested_profile: str | None = None) -> tuple[EffectiveConfig, ValidationReport, dict[str, Any]]:
-    parser = read_parser()
+def load_effective_config(
+    requested_profile: str | None = None,
+    *,
+    config_text: str | None = None,
+) -> tuple[EffectiveConfig, ValidationReport, dict[str, Any]]:
+    if config_text is not None:
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.optionxform = str
+        try:
+            parser.read_string(config_text)
+        except configparser.Error as exc:
+            raise AnonsurfError(f"Config parse error: {exc}") from exc
+        raw_config = config_text
+    else:
+        parser = read_parser()
+        raw_config = CONFIG_FILE.read_text(errors="replace") if CONFIG_FILE.exists() else ""
     chosen, overrides, description = get_profile_overrides(parser, requested_profile)
     policy_name = effective_value(parser, overrides, "policy", "active", "").strip() or effective_value(parser, overrides, "general", "policy", "lan-bypass") or "lan-bypass"
     bridge_lines = parse_multiline(effective_value(parser, overrides, "bridges", "bridge", ""))
@@ -497,7 +511,7 @@ def load_effective_config(requested_profile: str | None = None) -> tuple[Effecti
         ],
         "policies": policy_names(parser),
         "selected_profile_description": description,
-        "raw_config": CONFIG_FILE.read_text(errors="replace") if CONFIG_FILE.exists() else "",
+        "raw_config": raw_config,
     }
     return cfg, ValidationReport(ok=not errors, errors=errors, warnings=warnings), metadata
 
@@ -1022,16 +1036,7 @@ def validate_config_text(raw_text: str, requested_profile: str | None = None) ->
     if not any(section.startswith("profile:") for section in parser.sections()):
         raise AnonsurfError("Config must define at least one [profile:<name>] section.")
 
-    original_text = CONFIG_FILE.read_text(errors="replace") if CONFIG_FILE.exists() else None
-    try:
-        CONFIG_FILE.write_text(raw_text)
-        cfg, report, metadata = load_effective_config(requested_profile=requested_profile)
-    finally:
-        if original_text is None:
-            if CONFIG_FILE.exists():
-                CONFIG_FILE.unlink()
-        else:
-            CONFIG_FILE.write_text(original_text)
+    cfg, report, metadata = load_effective_config(requested_profile=requested_profile, config_text=raw_text)
     return parser, cfg, report, metadata
 
 

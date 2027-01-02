@@ -486,34 +486,33 @@ async function handleApplyPfRules(request: ApplyPfRulesRequest): Promise<ApplyPf
     return {
       ok: false,
       anchorName,
-      stagedPath: '',
       applied: false,
       stdout: '',
       stderr: '',
       ...helperErrorFields('invalid_arguments', 'Invalid PF anchor name; only [a-zA-Z0-9._-] allowed.'),
     };
   }
+  if (!request.apply) {
+    return {
+      ok: true,
+      anchorName,
+      stagedRules: request.rules,
+      applied: false,
+      stdout: request.rules,
+      stderr: '',
+    };
+  }
+
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'privacy-suite-pf-'));
   const stagedPath = path.join(tempRoot, `${anchorName}.conf`);
   try {
     await writeFile(stagedPath, request.rules, 'utf8');
-    if (!request.apply) {
-      return {
-        ok: true,
-        anchorName,
-        stagedPath,
-        applied: false,
-        stdout: 'PF rules staged only.',
-        stderr: '',
-      };
-    }
-
     const commandLine = `pfctl -E >/dev/null 2>&1 || true; pfctl -a ${shellQuote(anchorName)} -f ${shellQuote(stagedPath)}; pfctl -a ${shellQuote(anchorName)} -s rules`;
     const result = await runElevatedCommand(commandLine, request.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS);
     return {
       ok: result.code === 0,
       anchorName,
-      stagedPath,
+      stagedRules: request.rules,
       applied: result.code === 0,
       stdout: result.stdout,
       stderr: result.stderr,
@@ -523,7 +522,7 @@ async function handleApplyPfRules(request: ApplyPfRulesRequest): Promise<ApplyPf
     return {
       ok: false,
       anchorName,
-      stagedPath,
+      stagedRules: request.rules,
       applied: false,
       stdout: '',
       stderr: '',

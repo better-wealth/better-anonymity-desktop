@@ -15,7 +15,7 @@ describe('App smoke', () => {
   it('renders the main shell without crashing', () => {
     const markup = renderToStaticMarkup(<App />);
 
-    expect(markup).toContain('macOS Privacy Suite');
+    expect(markup).toContain('Better Anonymity Desktop');
     expect(markup).toContain('Overview');
     expect(markup).toContain('Anonsurf');
     expect(markup).toContain('Multi-Tor');

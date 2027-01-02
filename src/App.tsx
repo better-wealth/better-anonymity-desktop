@@ -241,7 +241,7 @@ export default function App() {
           <Shield className="brand-icon" />
           <div>
             <div className="eyebrow">Merged desktop shell</div>
-            <h1>macOS Privacy Suite</h1>
+            <h1>Better Anonymity Desktop</h1>
           </div>
         </div>
 

@@ -11,6 +11,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -298,9 +299,20 @@ def ensure_dir(path: Path) -> None:
 
 def atomic_write_text(path: Path, content: str) -> None:
     ensure_dir(path.parent)
-    tmp = path.with_suffix(f"{path.suffix}.tmp")
-    tmp.write_text(content)
-    tmp.replace(path)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    try:
+        os.chmod(tmp_name, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp_name, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
 
 
 def run(
@@ -357,7 +369,17 @@ def read_pid(path: Path) -> int | None:
     except Exception:
         return None
 
-def terminate_pid(pid: int, grace: float = 8.0) -> None:
+def pid_matches_process(pid: int, expected_name: str) -> bool:
+    proc = maybe_run(["ps", "-p", str(pid), "-o", "comm="])
+    if not proc:
+        return False
+    comm = proc.stdout.strip().lower()
+    return expected_name.lower() in Path(comm).name if comm else False
+
+
+def terminate_pid(pid: int, grace: float = 8.0, *, expected_name: str | None = None) -> None:
+    if expected_name and not pid_matches_process(pid, expected_name):
+        return
     try:
         os.kill(pid, signal.SIGTERM)
     except OSError:
@@ -367,6 +389,8 @@ def terminate_pid(pid: int, grace: float = 8.0) -> None:
         if not pid_is_alive(pid):
             return
         time.sleep(0.2)
+    if expected_name and not pid_matches_process(pid, expected_name):
+        return
     with contextlib.suppress(OSError):
         os.kill(pid, signal.SIGKILL)
 
@@ -741,7 +765,7 @@ def build_torrc(cfg: InstanceConfig, runtime: RuntimeOptions, override: Instance
         "CookieAuthentication 1",
         "CookieAuthFileGroupReadable 0",
         "DataDirectoryGroupReadable 0",
-        "ControlPortWriteToFile control_port.txt",
+        f"ControlPortWriteToFile {Path(cfg.tor_dir) / 'control_port.txt'}",
         "ControlPortFileGroupReadable 0",
     ]
 
@@ -805,7 +829,9 @@ def build_privoxy_conf(cfg: InstanceConfig) -> str:
 
 def write_instance_files(cfg: InstanceConfig, runtime: RuntimeOptions, override: InstanceOverride | None) -> None:
     ensure_dir(Path(cfg.tor_dir))
-    ensure_dir(Path(cfg.tor_data_dir))
+    data_dir = Path(cfg.tor_data_dir)
+    ensure_dir(data_dir)
+    os.chmod(data_dir, 0o700)
     atomic_write_text(Path(cfg.torrc_path), build_torrc(cfg, runtime, override))
     if cfg.privoxy_conf_path:
         atomic_write_text(Path(cfg.privoxy_conf_path), build_privoxy_conf(cfg))
@@ -814,6 +840,7 @@ def write_instance_files(cfg: InstanceConfig, runtime: RuntimeOptions, override:
 def start_tor(cfg: InstanceConfig, paths: BinaryPaths) -> None:
     subprocess.Popen(
         [paths.tor, "-f", cfg.torrc_path],
+        cwd=cfg.tor_dir,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
@@ -851,9 +878,9 @@ def stop_instance(cfg: InstanceConfig) -> None:
     privoxy_pid = read_pid(Path(cfg.privoxy_pid_path)) if cfg.privoxy_pid_path else None
     tor_pid = read_pid(Path(cfg.tor_pid_path))
     if privoxy_pid:
-        terminate_pid(privoxy_pid)
+        terminate_pid(privoxy_pid, expected_name="privoxy")
     if tor_pid:
-        terminate_pid(tor_pid)
+        terminate_pid(tor_pid, expected_name="tor")
 
 
 def read_cookie_hex(cfg: InstanceConfig) -> str:
@@ -1316,10 +1343,10 @@ def build_pac(policy: PolicyConfig, configs: list[InstanceConfig]) -> str:
     ]
     for bypass in policy.bypass_domains:
         if bypass.startswith("."):
-            suffix = bypass[1:]
-            lines.append(f'  if (dnsDomainIs(host, ".{suffix}")) return "DIRECT";')
+            suffix = json.dumps("." + bypass[1:])
+            lines.append(f"  if (dnsDomainIs(host, {suffix})) return \"DIRECT\";")
         else:
-            lines.append(f'  if (host === "{bypass}") return "DIRECT";')
+            lines.append(f"  if (host === {json.dumps(bypass)}) return \"DIRECT\";")
 
     for rule in policy.rules:
         target = lookup.get(rule.target.instance)
@@ -1328,16 +1355,16 @@ def build_pac(policy: PolicyConfig, configs: list[InstanceConfig]) -> str:
         if rule.target.protocol == "http":
             if not target.privoxy_port:
                 continue
-            action = f'PROXY 127.0.0.1:{target.privoxy_port}'
+            action = json.dumps(f"PROXY 127.0.0.1:{target.privoxy_port}")
         else:
-            action = f'SOCKS5 127.0.0.1:{target.socks_port}'
+            action = json.dumps(f"SOCKS5 127.0.0.1:{target.socks_port}")
         for domain in rule.domains:
             if domain.startswith("."):
-                lines.append(f'  if (dnsDomainIs(host, "{domain}")) return "{action}";')
+                lines.append(f"  if (dnsDomainIs(host, {json.dumps(domain)})) return {action};")
             else:
-                lines.append(f'  if (host === "{domain}") return "{action}";')
+                lines.append(f"  if (host === {json.dumps(domain)}) return {action};")
         lines.extend(
-            f'  if (shExpMatch(url, "{prefix}*")) return "{action}";'
+            f"  if (shExpMatch(url, {json.dumps(prefix + '*')})) return {action};"
             for prefix in rule.urls
         )
     if policy.default_target:
@@ -1666,6 +1693,8 @@ def _stream_status_json(configs: list[InstanceConfig], policy: PolicyConfig, int
 
 def cmd_status(args: argparse.Namespace) -> int:
     _runtime, configs, policy, _paths = list_configs_from_state()
+    if configs and getattr(args, "instance", None):
+        configs = [get_instance_by_name(configs, args.instance)]
     if not configs:
         if getattr(args, "json_stream", False):
             return _stream_status_json(configs, policy, args.interval)
@@ -1743,12 +1772,15 @@ def cmd_install_launchd(_: argparse.Namespace) -> int:
     created_all: list[Path] = []
     for cfg in configs:
         created_all.extend(install_launch_agents_for_instance(cfg, paths))
+    failures = 0
     for plist in created_all:
         ok, detail = launchctl_bootstrap(plist)
+        if not ok:
+            failures += 1
         status = "OK" if ok else "FAIL"
         print(f"[{status}] {plist.name}: {detail}")
     print("\nInstalled launchd LaunchAgents in ~/Library/LaunchAgents")
-    return 0
+    return 1 if failures else 0
 
 
 def cmd_uninstall_launchd(_: argparse.Namespace) -> int:

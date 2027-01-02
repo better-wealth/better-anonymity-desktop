@@ -34,7 +34,7 @@ func parseArguments() -> (RegistrarCommand, String) {
     let args = Array(CommandLine.arguments.dropFirst())
     let command = RegistrarCommand(rawValue: args.first ?? "status") ?? .status
 
-    var plistName = ProcessInfo.processInfo.environment["ANONSURF_HELPER_PLIST"] ?? "com.example.anonsurf.helper.plist"
+    var plistName = ProcessInfo.processInfo.environment["ANONSURF_HELPER_PLIST"] ?? "com.betterwealth.better-anonymity-desktop.helper.plist"
     if let index = args.firstIndex(of: "--plist"), args.indices.contains(index + 1) {
         plistName = args[index + 1]
     }

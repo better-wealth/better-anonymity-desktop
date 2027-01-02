@@ -95,9 +95,15 @@ function validateMultitorPayload(request: MultitorCommandRequest): BackendError 
     case 'install-launchd':
     case 'uninstall-launchd':
       return validateStringField(request.payload?.serviceName, `multitor.${request.action}.serviceName`, 128);
-    case 'policy-resolve':
-      if (!request.payload?.policyName?.trim()) return invalid('multitor.policy-resolve.policyName is required.');
-      return validateStringField(request.payload.policyName, 'multitor.policy-resolve.policyName', 128);
+    case 'policy-resolve': {
+      const payload = request.payload ?? {};
+      const hasTarget = Boolean(payload.app?.trim() || payload.host?.trim() || payload.url?.trim() || payload.policyName?.trim());
+      if (!hasTarget) return invalid('multitor.policy-resolve requires at least one of app, host, or url.');
+      return validateStringField(payload.app, 'multitor.policy-resolve.app', 128)
+        ?? validateStringField(payload.host, 'multitor.policy-resolve.host', 256)
+        ?? validateStringField(payload.url, 'multitor.policy-resolve.url', 2048)
+        ?? validateStringField(payload.policyName, 'multitor.policy-resolve.policyName', 128);
+    }
     default:
       return validateArgs((request as { args?: string[] }).args, `${request.tool}:${request.action}`);
   }

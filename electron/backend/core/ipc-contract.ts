@@ -94,7 +94,10 @@ export interface MultitorLaunchdPayload {
 }
 
 export interface MultitorPolicyResolvePayload {
-  policyName: string;
+  app?: string;
+  host?: string;
+  url?: string;
+  policyName?: string;
 }
 
 export type MultitorCommandRequest =
@@ -536,7 +539,8 @@ export interface ApplyPfRulesRequest {
 export interface ApplyPfRulesResult extends StructuredErrorFields {
   ok: boolean;
   anchorName: string;
-  stagedPath: string;
+  stagedPath?: string;
+  stagedRules?: string;
   applied: boolean;
   stdout: string;
   stderr: string;

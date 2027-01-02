@@ -96,19 +96,34 @@ async function inspectBackend(): Promise<MultitorBackendResolution> {
   };
 }
 
-function buildCommand(request: MultitorCommandRequest, pythonBinary: string, script: string): string[] {
+export function buildCommand(request: MultitorCommandRequest, pythonBinary: string, script: string): string[] {
   const rawArgs = 'args' in request ? (request.args ?? []) : [];
   const structuredArgs = (() => {
     switch (request.action) {
       case 'init':
-        return [String(request.payload.instances)];
+        return ['--count', String(request.payload.instances)];
       case 'validate':
         return request.payload?.externalConfigPath ? ['--config', request.payload.externalConfigPath] : [];
       case 'install-launchd':
       case 'uninstall-launchd':
-        return request.payload?.serviceName ? ['--service-name', request.payload.serviceName] : [];
-      case 'policy-resolve':
-        return [request.payload.policyName];
+        return [];
+      case 'policy-resolve': {
+        const args: string[] = [];
+        if (request.payload.app?.trim()) args.push('--app', request.payload.app.trim());
+        if (request.payload.host?.trim()) args.push('--host', request.payload.host.trim());
+        if (request.payload.url?.trim()) args.push('--url', request.payload.url.trim());
+        if (args.length === 0 && request.payload.policyName?.trim()) {
+          const fallback = request.payload.policyName.trim();
+          if (/^https?:\/\//i.test(fallback)) {
+            args.push('--url', fallback);
+          } else if (fallback.includes('.')) {
+            args.push('--host', fallback);
+          } else {
+            args.push('--app', fallback);
+          }
+        }
+        return args;
+      }
       default:
         return rawArgs;
     }
