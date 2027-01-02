@@ -117,7 +117,7 @@ export function multitorInitPreviewRequest(config: MultitorConfiguratorState): C
     tool: 'multitor',
     action: 'init',
     engine: 'python',
-    privileged: true,
+    privileged: false,
     payload: {
       instances: config.instances,
     },

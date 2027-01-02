@@ -19,3 +19,4 @@ jobs:
       - run: npm ci
       - run: npm run ci
       - run: python3 -m py_compile backends/anonsurf/anonsurf.py backends/multitor/multitor_macos.py
+      - run: python3 -m unittest discover -s backends/tests

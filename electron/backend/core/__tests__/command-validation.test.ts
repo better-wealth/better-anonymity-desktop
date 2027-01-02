@@ -5,7 +5,7 @@ describe('validateCommandRequest', () => {
   it('accepts valid commands with valid profiles', () => {
     expect(validateCommandRequest({ tool: 'anonsurf', action: 'status', profile: 'default' })).toBeNull();
     expect(validateCommandRequest({ tool: 'anonsurf', action: 'start', profile: 'work_profile-1.0', privileged: true, payload: { force: true } })).toBeNull();
-    expect(validateCommandRequest({ tool: 'multitor', action: 'init', privileged: true, payload: { instances: 4 } })).toBeNull();
+    expect(validateCommandRequest({ tool: 'multitor', action: 'init', privileged: false, payload: { instances: 4 } })).toBeNull();
   });
 
   it('rejects profile injection attempts and invalid profile names', () => {
@@ -36,6 +36,10 @@ describe('validateCommandRequest', () => {
   it('enforces the privileged action allowlist', () => {
     expect(validateCommandRequest({ tool: 'anonsurf', action: 'status', privileged: true })).not.toBeNull();
     expect(validateCommandRequest({ tool: 'multitor', action: 'status', privileged: true })).not.toBeNull();
+    expect(validateCommandRequest({ tool: 'multitor', action: 'init', privileged: true, payload: { instances: 2 } })).not.toBeNull();
+    expect(validateCommandRequest({ tool: 'multitor', action: 'kill', privileged: true })).not.toBeNull();
+    expect(validateCommandRequest({ tool: 'multitor', action: 'install-launchd', privileged: true })).not.toBeNull();
+    expect(validateCommandRequest({ tool: 'multitor', action: 'uninstall-launchd', privileged: true })).not.toBeNull();
     expect(validateCommandRequest({ tool: 'anonsurf', action: 'config-save', privileged: true, payload: { inlineBase64: 'dGVzdA==' } })).toBeNull();
     expect(validateCommandRequest({ tool: 'anonsurf', action: 'pf-apply', privileged: true, payload: { inlineBase64: 'dGVzdA==' } })).toBeNull();
   });

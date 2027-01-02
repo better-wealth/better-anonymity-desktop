@@ -75,14 +75,16 @@ function fileNameFromRelativePath(relativePath: string): string {
   return pieces[pieces.length - 1] ?? relativePath;
 }
 
+const utf8Encoder = new TextEncoder();
+
 export function byteLengthForText(content: string): number {
-  return Buffer.byteLength(content, 'utf8');
+  return utf8Encoder.encode(content).byteLength;
 }
 
 export function checksumForText(content: string): string {
   let hash = 0xcbf29ce484222325n;
   const prime = 0x100000001b3n;
-  const bytes = Buffer.from(content, 'utf8');
+  const bytes = utf8Encoder.encode(content);
   for (const byte of bytes) {
     hash ^= BigInt(byte);
     hash = (hash * prime) & 0xffffffffffffffffn;

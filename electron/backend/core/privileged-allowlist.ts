@@ -12,12 +12,7 @@ const PRIVILEGED_ACTIONS: Record<ToolNamespace, ReadonlySet<string>> = {
     'pfcheck',
     'pf-apply',
   ]),
-  multitor: new Set<MultitorAction>([
-    'init',
-    'kill',
-    'install-launchd',
-    'uninstall-launchd',
-  ]),
+  multitor: new Set<MultitorAction>([]),
 };
 
 export function isPrivilegedActionAllowed(tool: ToolNamespace, action: string): boolean {
