@@ -1,13 +1,13 @@
 import { ipcMain } from 'electron';
-import { getAnonsurfBackendInfo, runAnonsurfCommand } from '../backend/anonsurf/service.js';
+import { getAnonsurfBackendInfo } from '../backend/anonsurf/service.js';
 import type {
-  AnonsurfCommandRequest,
   ApplyAnonsurfPfRequest,
   ApplyAnonsurfPfResult,
   BridgeValidationResult,
   CheckAnonsurfInstallationRequest,
   CheckAnonsurfInstallationResult,
   CommandEnvelope,
+  CommandRequest,
   ImportAnonsurfBridgesRequest,
   ImportAnonsurfBridgesResult,
   SaveAnonsurfConfigRequest,
@@ -19,6 +19,10 @@ import type {
 } from '../backend/core/ipc-contract.js';
 import { encodeInlineText, inlineTextArgs } from './support.js';
 
+export interface RegisterHelperIpcHandlersOptions {
+  dispatchCommand: (request: CommandRequest) => Promise<CommandEnvelope>;
+}
+
 function extractBridgeValidation(envelope: CommandEnvelope): BridgeValidationResult | undefined {
   const successValidation = (envelope.data as { validation?: BridgeValidationResult } | undefined)?.validation;
   if (successValidation) {
@@ -28,13 +32,12 @@ function extractBridgeValidation(envelope: CommandEnvelope): BridgeValidationRes
   return failureValidation;
 }
 
-async function runAnonsurfWorkflowAction(request: AnonsurfCommandRequest): Promise<CommandEnvelope> {
-  return runAnonsurfCommand(request);
-}
-
-async function handleValidateAnonsurfConfig(request: ValidateAnonsurfConfigRequest): Promise<ValidateAnonsurfConfigResult> {
+async function handleValidateAnonsurfConfig(
+  dispatchCommand: RegisterHelperIpcHandlersOptions['dispatchCommand'],
+  request: ValidateAnonsurfConfigRequest,
+): Promise<ValidateAnonsurfConfigResult> {
   return {
-    envelope: await runAnonsurfWorkflowAction({
+    envelope: await dispatchCommand({
       tool: 'anonsurf',
       action: 'config-validate',
       profile: request.profile,
@@ -44,9 +47,12 @@ async function handleValidateAnonsurfConfig(request: ValidateAnonsurfConfigReque
   };
 }
 
-async function handleSaveAnonsurfConfig(request: SaveAnonsurfConfigRequest): Promise<SaveAnonsurfConfigResult> {
+async function handleSaveAnonsurfConfig(
+  dispatchCommand: RegisterHelperIpcHandlersOptions['dispatchCommand'],
+  request: SaveAnonsurfConfigRequest,
+): Promise<SaveAnonsurfConfigResult> {
   return {
-    envelope: await runAnonsurfWorkflowAction({
+    envelope: await dispatchCommand({
       tool: 'anonsurf',
       action: 'config-save',
       profile: request.profile,
@@ -57,10 +63,13 @@ async function handleSaveAnonsurfConfig(request: SaveAnonsurfConfigRequest): Pro
   };
 }
 
-async function handleImportAnonsurfBridges(request: ImportAnonsurfBridgesRequest): Promise<ImportAnonsurfBridgesResult> {
+async function handleImportAnonsurfBridges(
+  dispatchCommand: RegisterHelperIpcHandlersOptions['dispatchCommand'],
+  request: ImportAnonsurfBridgesRequest,
+): Promise<ImportAnonsurfBridgesResult> {
   const requestedTransport = (request.transport ?? '').trim();
 
-  const envelope = await runAnonsurfWorkflowAction({
+  const envelope = await dispatchCommand({
     tool: 'anonsurf',
     action: 'import-bridges',
     profile: request.profile,
@@ -77,15 +86,18 @@ async function handleImportAnonsurfBridges(request: ImportAnonsurfBridgesRequest
   return { envelope, validation: extractBridgeValidation(envelope) };
 }
 
-async function handleCheckAnonsurfInstallation(request: CheckAnonsurfInstallationRequest): Promise<CheckAnonsurfInstallationResult> {
+async function handleCheckAnonsurfInstallation(
+  dispatchCommand: RegisterHelperIpcHandlersOptions['dispatchCommand'],
+  request: CheckAnonsurfInstallationRequest,
+): Promise<CheckAnonsurfInstallationResult> {
   const backend = await getAnonsurfBackendInfo();
-  const depsEnvelope = await runAnonsurfWorkflowAction({
+  const depsEnvelope = await dispatchCommand({
     tool: 'anonsurf',
     action: 'deps',
     timeoutMs: request.timeoutMs,
     args: request.installMissing ? ['--install-missing'] : undefined,
   });
-  const configEnvelope = await runAnonsurfWorkflowAction({
+  const configEnvelope = await dispatchCommand({
     tool: 'anonsurf',
     action: 'config',
     profile: request.profile,
@@ -94,18 +106,24 @@ async function handleCheckAnonsurfInstallation(request: CheckAnonsurfInstallatio
   return { backend, depsEnvelope, configEnvelope };
 }
 
-async function handleVerifyAnonsurfWorkflow(request: VerifyAnonsurfWorkflowRequest): Promise<VerifyAnonsurfWorkflowResult> {
+async function handleVerifyAnonsurfWorkflow(
+  dispatchCommand: RegisterHelperIpcHandlersOptions['dispatchCommand'],
+  request: VerifyAnonsurfWorkflowRequest,
+): Promise<VerifyAnonsurfWorkflowResult> {
   const [verifyEnvelope, pfcheckEnvelope, statusEnvelope] = await Promise.all([
-    runAnonsurfWorkflowAction({ tool: 'anonsurf', action: 'verify', profile: request.profile, timeoutMs: request.timeoutMs }),
-    runAnonsurfWorkflowAction({ tool: 'anonsurf', action: 'pfcheck', profile: request.profile, timeoutMs: request.timeoutMs }),
-    runAnonsurfWorkflowAction({ tool: 'anonsurf', action: 'status', profile: request.profile, timeoutMs: request.timeoutMs }),
+    dispatchCommand({ tool: 'anonsurf', action: 'verify', profile: request.profile, timeoutMs: request.timeoutMs }),
+    dispatchCommand({ tool: 'anonsurf', action: 'pfcheck', profile: request.profile, timeoutMs: request.timeoutMs }),
+    dispatchCommand({ tool: 'anonsurf', action: 'status', profile: request.profile, timeoutMs: request.timeoutMs }),
   ]);
   return { verifyEnvelope, pfcheckEnvelope, statusEnvelope };
 }
 
-async function handleApplyAnonsurfPf(request: ApplyAnonsurfPfRequest): Promise<ApplyAnonsurfPfResult> {
+async function handleApplyAnonsurfPf(
+  dispatchCommand: RegisterHelperIpcHandlersOptions['dispatchCommand'],
+  request: ApplyAnonsurfPfRequest,
+): Promise<ApplyAnonsurfPfResult> {
   const inlineBase64 = request.content ? encodeInlineText(request.content) : undefined;
-  const envelope = await runAnonsurfWorkflowAction({
+  const envelope = await dispatchCommand({
     tool: 'anonsurf',
     action: 'pf-apply',
     profile: request.profile,
@@ -113,7 +131,7 @@ async function handleApplyAnonsurfPf(request: ApplyAnonsurfPfRequest): Promise<A
     timeoutMs: request.timeoutMs,
     payload: { inlineBase64 },
   });
-  const pfcheckEnvelope = await runAnonsurfWorkflowAction({
+  const pfcheckEnvelope = await dispatchCommand({
     tool: 'anonsurf',
     action: 'pfcheck',
     profile: request.profile,
@@ -123,11 +141,12 @@ async function handleApplyAnonsurfPf(request: ApplyAnonsurfPfRequest): Promise<A
   return { envelope, pfcheckEnvelope };
 }
 
-export function registerHelperIpcHandlers(): void {
-  ipcMain.handle('privacy-suite:validate-anonsurf-config', async (_event, request: ValidateAnonsurfConfigRequest) => handleValidateAnonsurfConfig(request));
-  ipcMain.handle('privacy-suite:save-anonsurf-config', async (_event, request: SaveAnonsurfConfigRequest) => handleSaveAnonsurfConfig(request));
-  ipcMain.handle('privacy-suite:import-anonsurf-bridges', async (_event, request: ImportAnonsurfBridgesRequest) => handleImportAnonsurfBridges(request));
-  ipcMain.handle('privacy-suite:check-anonsurf-installation', async (_event, request: CheckAnonsurfInstallationRequest) => handleCheckAnonsurfInstallation(request));
-  ipcMain.handle('privacy-suite:verify-anonsurf-workflow', async (_event, request: VerifyAnonsurfWorkflowRequest) => handleVerifyAnonsurfWorkflow(request));
-  ipcMain.handle('privacy-suite:apply-anonsurf-pf', async (_event, request: ApplyAnonsurfPfRequest) => handleApplyAnonsurfPf(request));
+export function registerHelperIpcHandlers(options: RegisterHelperIpcHandlersOptions): void {
+  const { dispatchCommand } = options;
+  ipcMain.handle('privacy-suite:validate-anonsurf-config', async (_event, request: ValidateAnonsurfConfigRequest) => handleValidateAnonsurfConfig(dispatchCommand, request));
+  ipcMain.handle('privacy-suite:save-anonsurf-config', async (_event, request: SaveAnonsurfConfigRequest) => handleSaveAnonsurfConfig(dispatchCommand, request));
+  ipcMain.handle('privacy-suite:import-anonsurf-bridges', async (_event, request: ImportAnonsurfBridgesRequest) => handleImportAnonsurfBridges(dispatchCommand, request));
+  ipcMain.handle('privacy-suite:check-anonsurf-installation', async (_event, request: CheckAnonsurfInstallationRequest) => handleCheckAnonsurfInstallation(dispatchCommand, request));
+  ipcMain.handle('privacy-suite:verify-anonsurf-workflow', async (_event, request: VerifyAnonsurfWorkflowRequest) => handleVerifyAnonsurfWorkflow(dispatchCommand, request));
+  ipcMain.handle('privacy-suite:apply-anonsurf-pf', async (_event, request: ApplyAnonsurfPfRequest) => handleApplyAnonsurfPf(dispatchCommand, request));
 }

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { WebContents } from 'electron';
 import { BrowserWindow } from 'electron';
 
@@ -10,6 +11,8 @@ export interface CreateMainWindowOptions {
 
 export function createMainWindow(options: CreateMainWindowOptions): BrowserWindow {
   const { baseDir, devServerUrl, onClosed } = options;
+  const indexHtmlPath = path.join(baseDir, '..', 'dist', 'index.html');
+  const allowedProductionUrl = pathToFileURL(path.resolve(indexHtmlPath)).href;
 
   const win = new BrowserWindow({
     width: 1500,
@@ -17,7 +20,7 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
     minWidth: 1220,
     minHeight: 760,
     backgroundColor: '#09111c',
-    title: 'macOS Privacy Suite',
+    title: 'Better Anonymity Desktop',
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -29,7 +32,7 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
   const wc = win.webContents;
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
   wc.on('will-navigate', (event, url) => {
-    const allowed = devServerUrl ? url.startsWith(devServerUrl) : url.startsWith('file://');
+    const allowed = devServerUrl ? url.startsWith(devServerUrl) : url === allowedProductionUrl;
     if (!allowed) {
       event.preventDefault();
     }
@@ -39,7 +42,7 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
     void win.loadURL(devServerUrl);
     wc.openDevTools({ mode: 'detach' });
   } else {
-    void win.loadFile(path.join(baseDir, '..', 'dist', 'index.html'));
+    void win.loadFile(indexHtmlPath);
   }
 
   win.on('closed', () => {

@@ -1,25 +1,15 @@
-import { chmod, copyFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
 import type { BackendDependencyInfo, CommandEnvelope, MultitorCommandRequest, MultitorStreamRequest, ToolBackendInfo } from '../core/ipc-contract.js';
-import { pathExists, resolveBinary, runElevatedCommand, runProcess, shellQuote } from '../core/utils.js';
+import { pathExists, resolveBinary, resolvePythonBinary, runElevatedCommand, runProcess, shellQuote, stageScriptToTempDir } from '../core/utils.js';
 import { createBackendError, classifyMessage } from '../core/error-normalization.js';
 import type { NormalizedNativeStreamPayload } from '../core/streams/base.js';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 type BackendStatus = 'ready' | 'missing_backend' | 'missing_dependencies';
-type Engine = 'python' | 'bash';
-
-interface EngineInspection {
-  engine: Engine;
-  script: string | null;
-  dependencies: BackendDependencyInfo[];
-  requiredMissing: BackendDependencyInfo[];
-}
 
 interface MultitorBackendResolution {
-  chosenEngine: Engine | null;
   primary: string | null;
   status: BackendStatus;
   notes: string[];
@@ -39,16 +29,8 @@ function pythonCandidates(): string[] {
   ]);
 }
 
-function bashCandidates(): string[] {
-  return candidateRoots().flatMap((root) => [
-    path.join(root, 'backends', 'multitor', 'multitor-macos.sh'),
-    path.join(root, 'scripts', 'multitor-macos.sh'),
-  ]);
-}
-
-async function resolvePrimary(engine: Engine): Promise<string | null> {
-  const candidates = engine === 'python' ? pythonCandidates() : bashCandidates();
-  for (const filePath of candidates) {
+async function resolvePrimary(): Promise<string | null> {
+  for (const filePath of pythonCandidates()) {
     if (await pathExists(filePath)) {
       return filePath;
     }
@@ -56,87 +38,65 @@ async function resolvePrimary(engine: Engine): Promise<string | null> {
   return null;
 }
 
-async function inspectEngine(engine: Engine): Promise<EngineInspection> {
-  const script = await resolvePrimary(engine);
-  const binaryNames = engine === 'python'
-    ? ['python3', 'tor', 'haproxy', 'privoxy', 'nc', 'openssl', 'curl']
-    : ['bash', 'tor', 'haproxy', 'privoxy', 'nc', 'openssl', 'curl'];
-  const descriptions: Record<string, string> = {
-    python3: 'Python backend runner',
-    bash: 'Shell backend runner',
-    tor: 'Tor daemon',
-    haproxy: 'Load balancer',
-    privoxy: 'HTTP proxy bridge',
-    nc: 'Port checks',
-    openssl: 'Control password generation',
-    curl: 'Verification checks',
-  };
-  const dependencies: BackendDependencyInfo[] = await Promise.all(binaryNames.map(async (name) => ({
-    name,
-    found: Boolean(await resolveBinary(name)),
-    path: await resolveBinary(name),
-    requiredFor: descriptions[name],
-  })));
-  dependencies.push({ name: 'obfs4proxy', found: Boolean(await resolveBinary('obfs4proxy')), path: await resolveBinary('obfs4proxy'), requiredFor: 'Bridge transport', optional: true });
-  dependencies.push({ name: 'snowflake-client', found: Boolean(await resolveBinary('snowflake-client')), path: await resolveBinary('snowflake-client'), requiredFor: 'Snowflake bridge transport', optional: true });
-  const requiredMissing = dependencies.filter((entry) => !entry.optional && !entry.found);
-  return { engine, script, dependencies, requiredMissing };
+async function probeDependencies(): Promise<BackendDependencyInfo[]> {
+  const specs: Array<{ name: string; requiredFor: string; optional?: boolean }> = [
+    { name: 'python3', requiredFor: 'Python backend runner' },
+    { name: 'tor', requiredFor: 'Tor daemon' },
+    { name: 'haproxy', requiredFor: 'Load balancer' },
+    { name: 'privoxy', requiredFor: 'HTTP proxy bridge' },
+    { name: 'nc', requiredFor: 'Port checks' },
+    { name: 'openssl', requiredFor: 'Control password generation' },
+    { name: 'curl', requiredFor: 'Verification checks' },
+    { name: 'obfs4proxy', requiredFor: 'Bridge transport', optional: true },
+    { name: 'snowflake-client', requiredFor: 'Snowflake bridge transport', optional: true },
+  ];
+
+  const resolvedPaths = await Promise.all(
+    specs.map((spec) => (spec.name === 'python3' ? resolvePythonBinary() : resolveBinary(spec.name))),
+  );
+
+  return specs.map((spec, index) => {
+    const resolvedPath = resolvedPaths[index];
+    return {
+      name: spec.name,
+      found: Boolean(resolvedPath),
+      path: resolvedPath,
+      requiredFor: spec.requiredFor,
+      ...(spec.optional ? { optional: true } : {}),
+    };
+  });
 }
 
-async function inspectBackend(preferredEngine?: Engine): Promise<MultitorBackendResolution> {
-  const pythonInspection = await inspectEngine('python');
-  const bashInspection = await inspectEngine('bash');
-  const inspections = preferredEngine === 'bash' ? [bashInspection, pythonInspection] : [pythonInspection, bashInspection];
-  const availableScripts = inspections.filter((item) => item.script);
-  if (availableScripts.length === 0) {
+async function inspectBackend(): Promise<MultitorBackendResolution> {
+  const [primary, dependencies] = await Promise.all([resolvePrimary(), probeDependencies()]);
+  if (!primary) {
     return {
-      chosenEngine: null,
       primary: null,
       status: 'missing_backend',
-      notes: ['Expected Multi-Tor scripts in merged backends or legacy scripts path.'],
-      dependencies: inspections[0].dependencies,
+      notes: ['Expected multitor_macos.py in merged backends or legacy scripts path.'],
+      dependencies,
     };
   }
 
-  const readyEngine = inspections.find((item) => item.script && item.requiredMissing.length === 0);
-  if (readyEngine) {
-    const fallbackMissing = inspections.filter((item) => item.script && item.engine !== readyEngine.engine && item.requiredMissing.length > 0);
-    const notes = fallbackMissing.length > 0
-      ? fallbackMissing.map((item) => `${item.engine} engine missing: ${item.requiredMissing.map((entry) => entry.name).join(', ')}`)
-      : [];
+  const requiredMissing = dependencies.filter((entry) => !entry.optional && !entry.found);
+  if (requiredMissing.length > 0) {
     return {
-      chosenEngine: readyEngine.engine,
-      primary: readyEngine.script,
-      status: 'ready',
-      notes,
-      dependencies: readyEngine.dependencies,
+      primary,
+      status: 'missing_dependencies',
+      notes: [`Install required tools before running Multi-Tor: ${requiredMissing.map((entry) => entry.name).join(', ')}`],
+      dependencies,
     };
   }
 
-  const chosen = availableScripts[0];
   return {
-    chosenEngine: chosen.engine,
-    primary: chosen.script,
-    status: 'missing_dependencies',
-    notes: [`Install required tools before running Multi-Tor: ${chosen.requiredMissing.map((entry) => entry.name).join(', ')}`],
-    dependencies: chosen.dependencies,
+    primary,
+    status: 'ready',
+    notes: [],
+    dependencies,
   };
 }
 
-
-async function stageBackendScript(sourcePath: string, engine: Engine): Promise<string> {
-  const stagedDirectory = path.join(app.getPath('userData'), 'runtime-backends', 'multitor');
-  const fileName = engine === 'python' ? 'multitor_macos.py' : 'multitor-macos.sh';
-  const stagedPath = path.join(stagedDirectory, fileName);
-  await mkdir(stagedDirectory, { recursive: true });
-  await copyFile(sourcePath, stagedPath);
-  await chmod(stagedPath, 0o755);
-  return stagedPath;
-}
-
-async function buildCommand(request: MultitorCommandRequest, engine: Engine, script: string): Promise<string[]> {
-  const action = request.action;
-
+function buildCommand(request: MultitorCommandRequest, pythonBinary: string, script: string): string[] {
   const rawArgs = 'args' in request ? (request.args ?? []) : [];
   const structuredArgs = (() => {
     switch (request.action) {
@@ -145,7 +105,6 @@ async function buildCommand(request: MultitorCommandRequest, engine: Engine, scr
       case 'validate':
         return request.payload?.externalConfigPath ? ['--config', request.payload.externalConfigPath] : [];
       case 'install-launchd':
-        return request.payload?.serviceName ? ['--service-name', request.payload.serviceName] : [];
       case 'uninstall-launchd':
         return request.payload?.serviceName ? ['--service-name', request.payload.serviceName] : [];
       case 'policy-resolve':
@@ -155,30 +114,17 @@ async function buildCommand(request: MultitorCommandRequest, engine: Engine, scr
     }
   })();
 
-  if (engine === 'python') {
-    return ['python3', script, action, ...structuredArgs];
-  }
-
-  const bashFlagMap: Record<string, string[]> = {
-    validate: ['bash', '-n', script],
-    init: ['bash', script, '--init', ...(structuredArgs.length ? structuredArgs : ['4'])],
-    status: ['bash', script, '--status'],
-    kill: ['bash', script, '--kill'],
-    'new-id': ['bash', script, '--new-id', ...(structuredArgs.length ? structuredArgs : ['all'])],
-    verify: ['bash', script, '--status'],
-    logs: ['bash', script, '--status'],
-    traffic: ['bash', script, '--monitor'],
-    'install-launchd': ['bash', script, '--status', ...structuredArgs],
-    'uninstall-launchd': ['bash', script, '--status', ...structuredArgs],
-    'policy-list': ['bash', script, '--status'],
-    'policy-resolve': ['bash', script, '--status', ...structuredArgs],
-    'config-example': ['bash', script, '--help'],
-  };
-
-  return bashFlagMap[action] ?? ['bash', script, '--help'];
+  return [pythonBinary, script, request.action, ...structuredArgs];
 }
 
-function buildEnvelope(request: MultitorCommandRequest, command: string[] | null, stdout: string, stderr: string, code: number, durationMs: number, engine: Engine): CommandEnvelope {
+function buildEnvelope(
+  request: MultitorCommandRequest,
+  command: string[] | null,
+  stdout: string,
+  stderr: string,
+  code: number,
+  durationMs: number,
+): CommandEnvelope {
   let data: unknown = undefined;
   if (stdout.trim().startsWith('{') || stdout.trim().startsWith('[')) {
     try {
@@ -222,7 +168,7 @@ function buildEnvelope(request: MultitorCommandRequest, command: string[] | null
       command: command ?? [],
       elevated: Boolean(request.privileged),
       exitCode: code,
-      engine,
+      engine: 'python',
       durationMs,
     },
   };
@@ -233,21 +179,20 @@ export async function getMultitorBackendInfo(): Promise<ToolBackendInfo> {
   return {
     tool: 'multitor',
     available: inspected.status === 'ready',
-    engine: inspected.chosenEngine ?? undefined,
+    engine: 'python',
     status: inspected.status,
     notes: inspected.notes,
     dependencies: inspected.dependencies,
     paths: {
       primary: inspected.primary,
-      alternates: [...pythonCandidates(), ...bashCandidates()],
+      alternates: pythonCandidates(),
     },
   };
 }
 
 export async function runMultitorCommand(request: MultitorCommandRequest): Promise<CommandEnvelope> {
-  const preferredEngine = request.engine === 'bash' ? 'bash' : 'python';
-  const inspected = await inspectBackend(preferredEngine);
-  if (!inspected.primary || !inspected.chosenEngine) {
+  const inspected = await inspectBackend();
+  if (!inspected.primary) {
     return {
       ok: false,
       tool: 'multitor',
@@ -255,9 +200,9 @@ export async function runMultitorCommand(request: MultitorCommandRequest): Promi
       timestamp: new Date().toISOString(),
       message: 'Multi-Tor backend script was not found.',
       warnings: [],
-      error: createBackendError('missing_backend', 'Expected Multi-Tor scripts in merged backends or legacy scripts path.'),
+      error: createBackendError('missing_backend', 'Expected multitor_macos.py in merged backends or legacy scripts path.'),
       meta: {
-        engine: preferredEngine,
+        engine: 'python',
       },
     };
   }
@@ -273,48 +218,73 @@ export async function runMultitorCommand(request: MultitorCommandRequest): Promi
       warnings: inspected.notes,
       error: createBackendError('missing_dependencies', `Install required tools before running Multi-Tor: ${missing.join(', ')}`, inspected.dependencies),
       meta: {
-        engine: inspected.chosenEngine,
+        engine: 'python',
       },
     };
   }
 
-  const runnableScript = request.privileged ? await stageBackendScript(inspected.primary, inspected.chosenEngine) : inspected.primary;
-  const command = await buildCommand(request, inspected.chosenEngine, runnableScript);
+  const pythonBinary = await resolvePythonBinary({ privileged: Boolean(request.privileged) });
+  if (!pythonBinary) {
+    return {
+      ok: false,
+      tool: 'multitor',
+      action: request.action,
+      timestamp: new Date().toISOString(),
+      message: request.privileged
+        ? 'No trusted python3 binary found in allowlisted system paths for privileged execution.'
+        : 'Python 3 binary was not found.',
+      warnings: [],
+      error: createBackendError('missing_dependencies', 'Install Python 3 in /opt/homebrew/bin, /usr/local/bin, or /usr/bin.'),
+      meta: {
+        engine: 'python',
+      },
+    };
+  }
+
+  const staged = request.privileged
+    ? await stageScriptToTempDir(inspected.primary, 'multitor_macos.py', 'privacy-suite-multitor-')
+    : null;
+  const runnableScript = staged ? staged.stagedPath : inspected.primary;
+  const command = buildCommand(request, pythonBinary, runnableScript);
   const timeoutMs = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const startedAt = Date.now();
   const cwd = process.env.HOME || app.getPath('home');
-  const result = request.privileged
-    ? await runElevatedCommand(command.map(shellQuote).join(' '), timeoutMs, { cwd })
-    : await runProcess(command[0], command.slice(1), timeoutMs, { cwd });
 
-  return buildEnvelope(request, command, result.stdout, result.stderr, result.code, Date.now() - startedAt, inspected.chosenEngine);
+  try {
+    const result = request.privileged
+      ? await runElevatedCommand(command.map(shellQuote).join(' '), timeoutMs, { cwd })
+      : await runProcess(command[0], command.slice(1), timeoutMs, { cwd });
+
+    return buildEnvelope(request, command, result.stdout, result.stderr, result.code, Date.now() - startedAt);
+  } finally {
+    await staged?.cleanup();
+  }
 }
-
 
 export async function resolveMultitorNativeStream(request: MultitorStreamRequest): Promise<{ command: string; args: string[]; cwd?: string; env?: NodeJS.ProcessEnv } | null> {
   if (request.privileged) {
     return null;
   }
 
-  const preferredEngine = request.engine === 'bash' ? 'bash' : 'python';
-  const inspected = await inspectBackend(preferredEngine);
-  if (inspected.status !== 'ready' || !inspected.primary || !inspected.chosenEngine) {
+  const inspected = await inspectBackend();
+  if (inspected.status !== 'ready' || !inspected.primary) {
     return null;
   }
-  if (inspected.chosenEngine !== 'python') {
+
+  const pythonBinary = await resolvePythonBinary();
+  if (!pythonBinary) {
     return null;
   }
 
   const intervalSeconds = Math.max(1, Math.round((request.intervalMs ?? (request.kind === 'traffic' ? 1_500 : request.kind === 'logs' ? 5_000 : 8_000)) / 1000));
-  const command = ['python3', inspected.primary];
 
   if (request.kind === 'traffic') {
     const widthIndex = request.args?.findIndex((value) => value === '--width') ?? -1;
     const widthValue = widthIndex >= 0 ? request.args?.[widthIndex + 1] : undefined;
     const width = Number.parseInt(widthValue ?? '32', 10);
     return {
-      command: command[0],
-      args: [command[1], 'traffic', '--json-stream', '--interval', String(intervalSeconds), '--width', Number.isFinite(width) ? String(width) : '32', ...(request.args ?? [])],
+      command: pythonBinary,
+      args: [inspected.primary, 'traffic', '--json-stream', '--interval', String(intervalSeconds), '--width', Number.isFinite(width) ? String(width) : '32', ...(request.args ?? [])],
       cwd: process.env.HOME || app.getPath('home'),
       env: { ...process.env, PYTHONUNBUFFERED: '1' },
     };
@@ -325,16 +295,16 @@ export async function resolveMultitorNativeStream(request: MultitorStreamRequest
     const linesValue = linesIndex >= 0 ? request.args?.[linesIndex + 1] : undefined;
     const lines = Number.parseInt(linesValue ?? '60', 10);
     return {
-      command: command[0],
-      args: [command[1], 'logs', '--json-stream', '--interval', String(intervalSeconds), '--lines', Number.isFinite(lines) ? String(lines) : '60', ...(request.args ?? [])],
+      command: pythonBinary,
+      args: [inspected.primary, 'logs', '--json-stream', '--interval', String(intervalSeconds), '--lines', Number.isFinite(lines) ? String(lines) : '60', ...(request.args ?? [])],
       cwd: process.env.HOME || app.getPath('home'),
       env: { ...process.env, PYTHONUNBUFFERED: '1' },
     };
   }
 
   return {
-    command: command[0],
-    args: [command[1], 'status', '--json-stream', '--interval', String(intervalSeconds), ...(request.args ?? [])],
+    command: pythonBinary,
+    args: [inspected.primary, 'status', '--json-stream', '--interval', String(intervalSeconds), ...(request.args ?? [])],
     cwd: process.env.HOME || app.getPath('home'),
     env: { ...process.env, PYTHONUNBUFFERED: '1' },
   };

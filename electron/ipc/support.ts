@@ -1,6 +1,9 @@
 import path from 'node:path';
 import { BrowserWindow } from 'electron';
 import { classifyMessage, descriptorForErrorCode } from '../backend/core/error-normalization.js';
+import { sanitizeRelativeExportPath } from './file-io.js';
+
+export { sanitizeRelativeExportPath };
 
 export const DEFAULT_IMPORT_MAX_BYTES = 512 * 1024;
 export const DEFAULT_IMPORT_TOTAL_MAX_BYTES = 2 * 1024 * 1024;
@@ -31,15 +34,6 @@ export function classifyHelperFailure(rawMessage: string, details?: unknown) {
 
 export function getActiveWindow(): BrowserWindow | undefined {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? undefined;
-}
-
-export function sanitizeRelativeExportPath(input: string): string {
-  const normalizedInput = input.replace(/\\/g, '/').trim();
-  const normalized = path.posix.normalize(normalizedInput);
-  if (!normalized || normalized === '.' || normalized.startsWith('../') || normalized.includes('/../') || path.posix.isAbsolute(normalized)) {
-    throw new Error(`Invalid export path: ${input}`);
-  }
-  return normalized;
 }
 
 export function resolveInsideDirectory(rootDirectory: string, relativePath: string): string {

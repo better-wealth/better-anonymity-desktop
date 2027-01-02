@@ -1,9 +1,7 @@
-import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
 import type { AnonsurfCommandRequest, AnonsurfStreamRequest, AppInfo, BackendDependencyInfo, CommandEnvelope, ToolBackendInfo } from '../core/ipc-contract.js';
-import { pathExists, resolveBinary, runElevatedCommand, runProcess, shellQuote } from '../core/utils.js';
+import { pathExists, resolveBinary, resolvePythonBinary, runElevatedCommand, runProcess, shellQuote, stageScriptToTempDir } from '../core/utils.js';
 import { createBackendError, classifyMessage } from '../core/error-normalization.js';
 import type { NormalizedNativeStreamPayload } from '../core/streams/base.js';
 
@@ -40,20 +38,25 @@ async function resolveBackendScript(): Promise<string | null> {
   return null;
 }
 
-function pythonCommand(): string {
-  return process.env.ANONSURF_PYTHON || 'python3';
-}
-
 async function probeDependencies(): Promise<BackendDependencyInfo[]> {
-  const pythonBinary = await resolveBinary(pythonCommand(), [pythonCommand()]);
+  const pythonLabel = process.env.ANONSURF_PYTHON || 'python3';
+  const [pythonBinary, tor, pfctl, launchctl, networksetup, scutil, obfs4proxy] = await Promise.all([
+    resolvePythonBinary({ envOverride: process.env.ANONSURF_PYTHON }),
+    resolveBinary('tor'),
+    resolveBinary('pfctl'),
+    resolveBinary('launchctl'),
+    resolveBinary('networksetup'),
+    resolveBinary('scutil'),
+    resolveBinary('obfs4proxy'),
+  ]);
   return [
-    { name: pythonCommand(), found: Boolean(pythonBinary), path: pythonBinary, requiredFor: 'Backend runner' },
-    { name: 'tor', found: Boolean(await resolveBinary('tor')), path: await resolveBinary('tor'), requiredFor: 'Tor daemon' },
-    { name: 'pfctl', found: Boolean(await resolveBinary('pfctl')), path: await resolveBinary('pfctl'), requiredFor: 'PF rules' },
-    { name: 'launchctl', found: Boolean(await resolveBinary('launchctl')), path: await resolveBinary('launchctl'), requiredFor: 'Launch daemon control' },
-    { name: 'networksetup', found: Boolean(await resolveBinary('networksetup')), path: await resolveBinary('networksetup'), requiredFor: 'System proxy setup' },
-    { name: 'scutil', found: Boolean(await resolveBinary('scutil')), path: await resolveBinary('scutil'), requiredFor: 'DNS refresh' },
-    { name: 'obfs4proxy', found: Boolean(await resolveBinary('obfs4proxy')), path: await resolveBinary('obfs4proxy'), requiredFor: 'Bridge transport', optional: true },
+    { name: pythonLabel, found: Boolean(pythonBinary), path: pythonBinary, requiredFor: 'Backend runner' },
+    { name: 'tor', found: Boolean(tor), path: tor, requiredFor: 'Tor daemon' },
+    { name: 'pfctl', found: Boolean(pfctl), path: pfctl, requiredFor: 'PF rules' },
+    { name: 'launchctl', found: Boolean(launchctl), path: launchctl, requiredFor: 'Launch daemon control' },
+    { name: 'networksetup', found: Boolean(networksetup), path: networksetup, requiredFor: 'System proxy setup' },
+    { name: 'scutil', found: Boolean(scutil), path: scutil, requiredFor: 'DNS refresh' },
+    { name: 'obfs4proxy', found: Boolean(obfs4proxy), path: obfs4proxy, requiredFor: 'Bridge transport', optional: true },
   ];
 }
 
@@ -136,19 +139,6 @@ function parseJsonOrFallback(action: string, stdout: string, stderr: string, dur
       durationMs,
     },
   };
-}
-
-async function stageBackendScript(sourcePath: string): Promise<string> {
-  const stagedDirectory = path.join(tmpdir(), 'privacy-suite-runtime-backends', 'anonsurf');
-  const stagedPath = path.join(stagedDirectory, 'anonsurf.py');
-  await mkdir(stagedDirectory, { recursive: true });
-  await copyFile(sourcePath, stagedPath);
-  await chmod(stagedPath, 0o755);
-  return stagedPath;
-}
-
-function encodeInlineText(value: string): string {
-  return Buffer.from(value, 'utf8').toString('base64');
 }
 
 async function buildArgsForRequest(request: AnonsurfCommandRequest): Promise<{ args: string[]; cleanup?: () => Promise<void> }> {
@@ -241,11 +231,35 @@ export async function runAnonsurfCommand(request: AnonsurfCommandRequest): Promi
     };
   }
 
+  const pythonBinary = await resolvePythonBinary({
+    privileged: Boolean(request.privileged),
+    envOverride: process.env.ANONSURF_PYTHON,
+  });
+  if (!pythonBinary) {
+    return {
+      ok: false,
+      tool: 'anonsurf',
+      action: request.action,
+      timestamp: new Date().toISOString(),
+      message: request.privileged
+        ? 'No trusted python3 binary found in allowlisted system paths for privileged execution.'
+        : 'Python 3 binary was not found.',
+      warnings: [],
+      error: createBackendError('missing_dependencies', 'Install Python 3 in /opt/homebrew/bin, /usr/local/bin, or /usr/bin.'),
+      meta: {
+        engine: 'python',
+      },
+    };
+  }
+
   const timeoutMs = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const normalized = await buildArgsForRequest(request);
-  const runnableScript = request.privileged ? await stageBackendScript(inspected.primary) : inspected.primary;
+  const staged = request.privileged
+    ? await stageScriptToTempDir(inspected.primary, 'anonsurf.py', 'privacy-suite-anonsurf-')
+    : null;
+  const runnableScript = staged ? staged.stagedPath : inspected.primary;
   const args = ['--json', ...(request.profile ? ['--profile', request.profile] : []), request.action, ...normalized.args];
-  const fullCommand = [pythonCommand(), runnableScript, ...args];
+  const fullCommand = [pythonBinary, runnableScript, ...args];
   const startedAt = Date.now();
   const cwd = process.env.HOME || process.cwd();
 
@@ -264,6 +278,7 @@ export async function runAnonsurfCommand(request: AnonsurfCommandRequest): Promi
     };
     return envelope;
   } finally {
+    await staged?.cleanup();
     await normalized.cleanup?.();
   }
 }
@@ -305,8 +320,13 @@ export async function resolveAnonsurfNativeStream(request: AnonsurfStreamRequest
     args.push('status', '--json-stream', '--interval', String(intervalSeconds));
   }
 
+  const pythonBinary = await resolvePythonBinary({ envOverride: process.env.ANONSURF_PYTHON });
+  if (!pythonBinary) {
+    return null;
+  }
+
   return {
-    command: pythonCommand(),
+    command: pythonBinary,
     args: [inspected.primary, ...args],
     cwd: process.env.HOME || process.cwd(),
     env: {

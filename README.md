@@ -1,6 +1,6 @@
-# macOS Privacy Suite — merged skeleton
+# Better Anonymity Desktop
 
-This starter repo is the first concrete merge pass for combining the three uploaded repos into one macOS desktop application.
+macOS desktop application combining Anonsurf and Multi-Tor into a single Electron + React shell with hardened IPC and Python backends.
 
 ## What this pass includes
 
@@ -13,8 +13,8 @@ This starter repo is the first concrete merge pass for combining the three uploa
 
 ## Merge rules baked into this starter
 
-- `anonsurf` remains a Python-first backend domain
-- `multitor` remains Python-first with Bash fallback support
+- `anonsurf` uses a Python backend domain
+- `multitor` uses a Python backend domain (`multitor_macos.py`)
 - renderer code never shells out directly
 - privileged actions go through Electron main
 - stream events are normalized into one event shape
@@ -22,10 +22,10 @@ This starter repo is the first concrete merge pass for combining the three uploa
 ## Primary directories
 
 ```text
-macos-privacy-suite/
+better-anonymity-desktop/
   electron/
     main.ts
-    preload.ts
+    preload.cts
     backend/
       core/
         ipc-contract.ts
@@ -44,7 +44,6 @@ macos-privacy-suite/
       anonsurf.py
     multitor/
       multitor_macos.py
-      multitor-macos.sh
 ```
 
 ## Current integration status
@@ -78,7 +77,6 @@ The merged repo now carries the real backend entrypoints in:
 
 - `backends/anonsurf/anonsurf.py`
 - `backends/multitor/multitor_macos.py`
-- `backends/multitor/multitor-macos.sh`
 
 The app scans these merged paths first, then falls back to the legacy source-repo layout when present.
 

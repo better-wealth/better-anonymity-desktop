@@ -20,6 +20,13 @@ import type {
 import { resolveBinary, runElevatedCommand, runProcess, shellQuote } from '../backend/core/utils.js';
 import { DEFAULT_TOOL_TIMEOUT_MS, classifyHelperFailure, helperErrorFields } from './support.js';
 
+export function assertValidPort(port: unknown, label = 'Port'): number {
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new RangeError(`${label} must be an integer between 1 and 65535.`);
+  }
+  return port;
+}
+
 function parseHardwarePortLabels(raw: string): Map<string, string> {
   const labels = new Map<string, string>();
   const blocks = raw.split(/\n\n+/);
@@ -128,18 +135,20 @@ function parseCsvLine(line: string): string[] {
 }
 
 async function handleFetchHaproxyStats(request: HaproxyStatsRequest): Promise<HaproxyStatsResult> {
-  const port = Number(request.port);
-  const url = `http://127.0.0.1:${port}/haproxy?stats;csv`;
-  if (!Number.isFinite(port) || port <= 0) {
+  let port: number;
+  try {
+    port = assertValidPort(request.port, 'HAProxy stats port');
+  } catch (error) {
     return {
       ok: false,
-      url,
+      url: 'http://127.0.0.1:<invalid-port>/haproxy?stats;csv',
       fetchedAt: new Date().toISOString(),
       backends: [],
       summary: { totalSessions: 0, totalBytesIn: 0, totalBytesOut: 0, healthyBackends: 0, totalBackends: 0 },
-      ...helperErrorFields('invalid_config', 'Invalid HAProxy stats port.'),
+      ...helperErrorFields('invalid_config', error instanceof Error ? error.message : 'Invalid HAProxy stats port.'),
     };
   }
+  const url = `http://127.0.0.1:${port}/haproxy?stats;csv`;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), request.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS);
@@ -278,10 +287,43 @@ async function runProxyCommand(command: string, args: string[], timeoutMs: numbe
   };
 }
 
+async function probeHaproxyStats(port: number, username: string | undefined, password: string | undefined, timeoutMs: number): Promise<ProxyTestEntry> {
+  const statsUrl = `http://127.0.0.1:${port}/haproxy?stats;csv`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const headers: Record<string, string> = {};
+    if (username || password) {
+      headers.Authorization = `Basic ${Buffer.from(`${username ?? ''}:${password ?? ''}`).toString('base64')}`;
+    }
+    const response = await fetch(statsUrl, { headers, signal: controller.signal });
+    const body = (await response.text()).trim();
+    return {
+      key: 'haproxy-stats',
+      label: 'HAProxy stats',
+      ok: response.ok,
+      command: `GET ${statsUrl}`,
+      summary: response.ok ? `HAProxy stats responded (HTTP ${response.status}).` : `HAProxy stats returned HTTP ${response.status}.`,
+      output: body.slice(0, 16384),
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'HAProxy stats probe failed.';
+    return {
+      key: 'haproxy-stats',
+      label: 'HAProxy stats',
+      ok: false,
+      command: `GET ${statsUrl}`,
+      summary: 'HAProxy stats probe failed.',
+      output: message,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function handleRunProxyTests(request: ProxyTestRequest): Promise<ProxyTestResult> {
   const timeoutMs = request.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
   const curlBinary = await resolveBinary('curl');
-  const ncBinary = await resolveBinary('nc');
   const entries: ProxyTestEntry[] = [];
 
   if (!curlBinary) {
@@ -296,49 +338,97 @@ async function handleRunProxyTests(request: ProxyTestRequest): Promise<ProxyTest
     return { ok: false, ranAt: new Date().toISOString(), entries, ...helperErrorFields('missing_dependencies', 'curl is not installed.', { entries }) };
   }
 
-  entries.push({
-    ...(await runProxyCommand(curlBinary, ['--socks5', `127.0.0.1:${request.socksPort}`, 'https://check.torproject.org/api/ip', '--max-time', String(Math.ceil(timeoutMs / 1000)), '-sS'], timeoutMs, true)),
-    key: 'socks5-test',
-    label: 'SOCKS5 test',
-  });
-
-  if (request.httpPort) {
+  let safeSocksPort: number | null = null;
+  try {
+    safeSocksPort = assertValidPort(request.socksPort, 'SOCKS5 port');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Invalid SOCKS5 port.';
     entries.push({
-      ...(await runProxyCommand(curlBinary, ['--proxy', `http://127.0.0.1:${request.httpPort}`, 'https://check.torproject.org/api/ip', '--max-time', String(Math.ceil(timeoutMs / 1000)), '-sS'], timeoutMs, true)),
-      key: 'http-test',
-      label: 'HTTP proxy test',
+      key: 'socks5-test',
+      label: 'SOCKS5 test',
+      ok: false,
+      command: 'socks5://127.0.0.1:<invalid-port>',
+      summary: 'Invalid SOCKS5 port.',
+      output: message,
+    });
+    entries.push({
+      key: 'dns-test',
+      label: 'DNS via Tor',
+      ok: false,
+      command: 'socks5h://127.0.0.1:<invalid-port>',
+      summary: 'Invalid SOCKS5 port.',
+      output: message,
     });
   }
 
-  entries.push({
-    ...(await runProxyCommand(curlBinary, ['--socks5-hostname', `127.0.0.1:${request.socksPort}`, 'https://check.torproject.org/api/ip', '--max-time', String(Math.ceil(timeoutMs / 1000)), '-sS'], timeoutMs, true)),
-    key: 'dns-test',
-    label: 'DNS via Tor',
-  });
-
-  const statsArgs = [`http://127.0.0.1:${request.statsPort}/haproxy?stats;csv`, '--max-time', String(Math.ceil(timeoutMs / 1000)), '-sS'];
-  if (request.statsUsername || request.statsPassword) {
-    statsArgs.unshift('-u', `${request.statsUsername ?? ''}:${request.statsPassword ?? ''}`);
+  if (safeSocksPort !== null) {
+    entries.push({
+      ...(await runProxyCommand(curlBinary, ['--socks5', `127.0.0.1:${safeSocksPort}`, 'https://check.torproject.org/api/ip', '--max-time', String(Math.ceil(timeoutMs / 1000)), '-sS'], timeoutMs, true)),
+      key: 'socks5-test',
+      label: 'SOCKS5 test',
+    });
   }
-  entries.push({
-    ...(await runProxyCommand(curlBinary, statsArgs, timeoutMs)),
-    key: 'haproxy-stats',
-    label: 'HAProxy stats',
-  });
 
-  const safeControlPort = Number(request.controlPort);
-  if (!Number.isInteger(safeControlPort) || safeControlPort < 1 || safeControlPort > 65535) {
+  if (request.httpPort !== undefined && request.httpPort !== null) {
+    try {
+      const safeHttpPort = assertValidPort(request.httpPort, 'HTTP proxy port');
+      entries.push({
+        ...(await runProxyCommand(curlBinary, ['--proxy', `http://127.0.0.1:${safeHttpPort}`, 'https://check.torproject.org/api/ip', '--max-time', String(Math.ceil(timeoutMs / 1000)), '-sS'], timeoutMs, true)),
+        key: 'http-test',
+        label: 'HTTP proxy test',
+      });
+    } catch (error) {
+      entries.push({
+        key: 'http-test',
+        label: 'HTTP proxy test',
+        ok: false,
+        command: 'http://127.0.0.1:<invalid-port>',
+        summary: 'Invalid HTTP proxy port.',
+        output: error instanceof Error ? error.message : 'Invalid HTTP proxy port.',
+      });
+    }
+  }
+
+  if (safeSocksPort !== null) {
+    entries.push({
+      ...(await runProxyCommand(curlBinary, ['--socks5-hostname', `127.0.0.1:${safeSocksPort}`, 'https://check.torproject.org/api/ip', '--max-time', String(Math.ceil(timeoutMs / 1000)), '-sS'], timeoutMs, true)),
+      key: 'dns-test',
+      label: 'DNS via Tor',
+    });
+  }
+
+  try {
+    const safeStatsPort = assertValidPort(request.statsPort, 'HAProxy stats port');
+    entries.push(await probeHaproxyStats(safeStatsPort, request.statsUsername, request.statsPassword, timeoutMs));
+  } catch (error) {
+    entries.push({
+      key: 'haproxy-stats',
+      label: 'HAProxy stats',
+      ok: false,
+      command: 'GET http://127.0.0.1:<invalid-port>/haproxy?stats;csv',
+      summary: 'Invalid HAProxy stats port.',
+      output: error instanceof Error ? error.message : 'Invalid HAProxy stats port.',
+    });
+  }
+
+  let safeControlPort: number | null = null;
+  try {
+    safeControlPort = assertValidPort(request.controlPort, 'Tor control port');
+  } catch (error) {
     entries.push({
       key: 'tor-control',
       label: 'Tor control',
       ok: false,
       command: 'tcp://127.0.0.1:<invalid-port>',
       summary: 'Invalid Tor control port.',
-      output: 'Control port must be an integer between 1 and 65535.',
+      output: error instanceof Error ? error.message : 'Control port must be an integer between 1 and 65535.',
     });
-  } else {
+  }
+
+  if (safeControlPort !== null) {
+    const controlPort = safeControlPort;
     const probe = await new Promise<{ ok: boolean; output: string }>((resolve) => {
-      const socket = net.createConnection({ host: '127.0.0.1', port: safeControlPort });
+      const socket = net.createConnection({ host: '127.0.0.1', port: controlPort });
       let buf = '';
       let settled = false;
       const done = (ok: boolean, output: string) => {
@@ -363,7 +453,7 @@ async function handleRunProxyTests(request: ProxyTestRequest): Promise<ProxyTest
       key: 'tor-control',
       label: 'Tor control',
       ok: probe.ok,
-      command: `tcp://127.0.0.1:${safeControlPort}`,
+      command: `tcp://127.0.0.1:${controlPort}`,
       summary: probe.ok ? 'Tor control port responded.' : 'Tor control probe failed.',
       output: probe.output,
     });
@@ -440,9 +530,7 @@ async function handleApplyPfRules(request: ApplyPfRulesRequest): Promise<ApplyPf
       ...classifyHelperFailure(error instanceof Error ? error.message : 'PF apply failed.'),
     };
   } finally {
-    if (request.apply) {
-      await rm(tempRoot, { recursive: true, force: true }).catch(() => undefined);
-    }
+    await rm(tempRoot, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

@@ -214,4 +214,29 @@ describe('StreamManagerRegistry', () => {
       registry.start('session-x', sender as never, { tool: 'anonsurf', kind: 'traffic' } as never);
     }).toThrow('No stream manager registered for anonsurf:traffic');
   });
+
+  it('does not emit started or poll if stopped while createNativeStreamSpec is pending (BUG-01)', async () => {
+    let resolveSpec!: (value: { command: string; args: string[] } | null) => void;
+    mocks.resolveAnonsurfNativeStream.mockImplementation(
+      () => new Promise((resolve) => {
+        resolveSpec = resolve;
+      }),
+    );
+
+    const sender = createSender(55);
+    const dispatchCommand = vi.fn(async (request: CommandRequest) => createEnvelope(request));
+    const registry = new StreamManagerRegistry(dispatchCommand);
+
+    registry.start('session-race', sender as never, { tool: 'anonsurf', kind: 'status' });
+    registry.stop('session-race');
+    resolveSpec(null);
+    await flushAsyncWork();
+
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(sender.send).not.toHaveBeenCalledWith(
+      'privacy-suite:stream-event',
+      expect.objectContaining({ sessionId: 'session-race', type: 'started' }),
+    );
+  });
 });

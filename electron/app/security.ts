@@ -2,11 +2,11 @@ import { session } from 'electron';
 
 export function buildContentSecurityPolicy(devServerUrl = process.env.VITE_DEV_SERVER_URL): string {
   const devOrigin = devServerUrl ? new URL(devServerUrl).origin : null;
-  const connectSources = ["'self'", 'https:', 'data:'];
+  const connectSources = ["'self'"];
   const scriptSources = ["'self'"];
   const styleSources = ["'self'", "'unsafe-inline'"];
-  const imgSources = ["'self'", 'data:', 'blob:', 'https:'];
-  const fontSources = ["'self'", 'data:', 'https:'];
+  const imgSources = ["'self'", 'data:'];
+  const fontSources = ["'self'", 'data:'];
 
   if (devOrigin) {
     connectSources.push(devOrigin);

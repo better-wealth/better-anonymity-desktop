@@ -58,7 +58,7 @@ function nextSessionId(): string {
 function registerIpcHandlers(): void {
   registerCommandIpcHandlers({ buildAppInfo, dispatchCommand, nextSessionId, streamManagers });
   registerFileIpcHandlers();
-  registerHelperIpcHandlers();
+  registerHelperIpcHandlers({ dispatchCommand });
   registerNetworkIpcHandlers();
 }
 

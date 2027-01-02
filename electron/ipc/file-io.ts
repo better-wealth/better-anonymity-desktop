@@ -1,7 +1,7 @@
 import { access, copyFile, lstat, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-function sanitizeRelativeExportPath(input: string): string {
+export function sanitizeRelativeExportPath(input: string): string {
   const normalizedInput = input.replace(/\\/g, '/').trim();
   const normalized = path.posix.normalize(normalizedInput);
   if (!normalized || normalized === '.' || normalized.startsWith('../') || normalized.includes('/../') || path.posix.isAbsolute(normalized)) {

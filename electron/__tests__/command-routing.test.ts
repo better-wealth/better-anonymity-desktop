@@ -17,6 +17,16 @@ vi.mock('electron', () => ({
 }));
 
 import { registerCommandIpcHandlers } from '../ipc/commands.js';
+import { registerHelperIpcHandlers } from '../ipc/helpers.js';
+
+vi.mock('../backend/anonsurf/service.js', () => ({
+  getAnonsurfBackendInfo: vi.fn().mockResolvedValue({
+    tool: 'anonsurf',
+    available: true,
+    status: 'ready',
+    paths: { primary: '/tmp/anonsurf.py', alternates: [] },
+  }),
+}));
 
 describe('registerCommandIpcHandlers', () => {
   beforeEach(() => {
@@ -72,5 +82,47 @@ describe('registerCommandIpcHandlers', () => {
     expect(nextSessionId).toHaveBeenCalledTimes(1);
     expect(streamManagers.start).toHaveBeenCalledWith('stream-123', fakeSender, streamRequest);
     expect(streamManagers.stop).toHaveBeenCalledWith('stream-123');
+  });
+});
+
+describe('registerHelperIpcHandlers', () => {
+  beforeEach(() => {
+    handlers.clear();
+    handleMock.mockClear();
+  });
+
+  it('routes all 6 helper IPC channels through dispatchCommand', async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ ok: true, tool: 'anonsurf', action: 'mock', timestamp: '', message: 'ok', warnings: [] });
+    registerHelperIpcHandlers({ dispatchCommand });
+
+    expect([...handlers.keys()]).toEqual([
+      'privacy-suite:validate-anonsurf-config',
+      'privacy-suite:save-anonsurf-config',
+      'privacy-suite:import-anonsurf-bridges',
+      'privacy-suite:check-anonsurf-installation',
+      'privacy-suite:verify-anonsurf-workflow',
+      'privacy-suite:apply-anonsurf-pf',
+    ]);
+
+    await handlers.get('privacy-suite:validate-anonsurf-config')?.({}, { profile: 'default', content: '[anonsurf]' });
+    await handlers.get('privacy-suite:save-anonsurf-config')?.({}, { profile: 'default', content: '[anonsurf]' });
+    await handlers.get('privacy-suite:import-anonsurf-bridges')?.({}, { profile: 'default', lines: 'obfs4 1.2.3.4:443' });
+    await handlers.get('privacy-suite:check-anonsurf-installation')?.({}, { profile: 'default' });
+    await handlers.get('privacy-suite:verify-anonsurf-workflow')?.({}, { profile: 'default' });
+    await handlers.get('privacy-suite:apply-anonsurf-pf')?.({}, { profile: 'default', content: 'block all' });
+
+    const actions = dispatchCommand.mock.calls.map(([req]) => req.action);
+    expect(actions).toEqual([
+      'config-validate',
+      'config-save',
+      'import-bridges',
+      'deps',
+      'config',
+      'verify',
+      'pfcheck',
+      'status',
+      'pf-apply',
+      'pfcheck',
+    ]);
   });
 });

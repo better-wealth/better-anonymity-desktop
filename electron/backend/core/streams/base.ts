@@ -255,12 +255,18 @@ export abstract class BaseStreamManager {
   private async begin(session: ManagedSession): Promise<void> {
     try {
       const nativeSpec = await this.createNativeStreamSpec(session.request, session);
+      if (session.stopped) {
+        return;
+      }
       if (nativeSpec) {
         this.emitStarted(session, 'native');
         this.startNativeStream(session, nativeSpec);
         return;
       }
     } catch (error) {
+      if (session.stopped) {
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Failed to prepare native stream.';
       const structured = classifyMessage(message);
       this.send(session, {
@@ -277,6 +283,9 @@ export abstract class BaseStreamManager {
       });
     }
 
+    if (session.stopped) {
+      return;
+    }
     this.emitStarted(session, 'polling');
     void this.tick(session);
   }

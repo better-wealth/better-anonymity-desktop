@@ -70,7 +70,7 @@ export function InstallGuideStepsPanel(props: {
     ['Install Privoxy', 'brew install privoxy', 'privoxy --version'],
     ['Install obfs4proxy', 'brew install obfs4proxy', 'obfs4proxy --version'],
     ['Install netcat', 'brew install netcat', 'nc -h 2>&1 | head -1'],
-    ['Start multitor-macos', 'sudo ./multitor-macos.sh --init 4 --socks-port 9000 --control-port 9900', 'curl --socks5 127.0.0.1:19050 https://check.torproject.org/api/ip'],
+    ['Start Multi-Tor', 'sudo python3 backends/multitor/multitor_macos.py init 4', 'curl --socks5 127.0.0.1:19050 https://check.torproject.org/api/ip'],
   ];
   return (
     <div className="content-grid two-up compact-grid">

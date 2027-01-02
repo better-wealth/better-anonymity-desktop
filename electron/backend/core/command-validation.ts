@@ -18,9 +18,18 @@ const MULTITOR_ACTIONS = new Set([
 
 const ANONSURF_STREAMS = new Set(['logs', 'status']);
 const MULTITOR_STREAMS = new Set(['logs', 'status', 'traffic']);
+const PROFILE_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
 
 function invalid(message: string, details?: unknown): BackendError {
   return createBackendError('command_failed', message, details);
+}
+
+function validateProfile(profile: unknown): BackendError | null {
+  if (profile === undefined) return null;
+  if (typeof profile !== 'string' || !PROFILE_PATTERN.test(profile)) {
+    return invalid('Profile must match ^[a-zA-Z0-9._-]{1,64}$.', { profile });
+  }
+  return null;
 }
 
 function validateArgs(args: string[] | undefined, subject: string): BackendError | null {
@@ -97,6 +106,8 @@ function validateMultitorPayload(request: MultitorCommandRequest): BackendError 
 export function validateCommandRequest(request: CommandRequest): BackendError | null {
   const allowedActions = request.tool === 'anonsurf' ? ANONSURF_ACTIONS : MULTITOR_ACTIONS;
   if (!allowedActions.has(request.action)) return invalid(`Action ${request.action} is not valid for tool ${request.tool}.`, { tool: request.tool, action: request.action });
+  const profileError = validateProfile(request.profile);
+  if (profileError) return profileError;
   if (request.tool === 'anonsurf' && request.engine && request.engine !== 'python') return invalid('Anonsurf only supports the python backend engine.', { engine: request.engine });
   if (request.privileged && !isPrivilegedActionAllowed(request.tool, request.action)) return invalid(`Action ${request.action} is not allowed to run with elevated privileges.`, { tool: request.tool, action: request.action });
   if (request.timeoutMs !== undefined && (!Number.isFinite(request.timeoutMs) || request.timeoutMs <= 0 || request.timeoutMs > 300_000)) return invalid('timeoutMs must be a positive number below 300000.', { timeoutMs: request.timeoutMs });
@@ -106,6 +117,8 @@ export function validateCommandRequest(request: CommandRequest): BackendError | 
 export function validateStreamRequest(request: StreamRequest): BackendError | null {
   const allowedKinds = request.tool === 'anonsurf' ? ANONSURF_STREAMS : MULTITOR_STREAMS;
   if (!allowedKinds.has(request.kind)) return invalid(`Stream kind ${request.kind} is not valid for tool ${request.tool}.`, { tool: request.tool, kind: request.kind });
+  const profileError = validateProfile(request.profile);
+  if (profileError) return profileError;
   if (request.tool === 'anonsurf' && request.engine && request.engine !== 'python') return invalid('Anonsurf streams only support the python backend engine.', { engine: request.engine });
   if (request.intervalMs !== undefined && (!Number.isFinite(request.intervalMs) || request.intervalMs < 500 || request.intervalMs > 60_000)) return invalid('intervalMs must be between 500 and 60000.', { intervalMs: request.intervalMs });
   return validateArgs(request.args, `${request.tool}:${request.kind}`);
