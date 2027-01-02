@@ -1,6 +1,6 @@
 import type { BackendEngine, MultitorCommandRequest } from '../../../electron/backend/core/ipc-contract.js';
 
-export function multitorInitCommand(instances: number, engine: BackendEngine, privileged = true): MultitorCommandRequest {
+export function multitorInitCommand(instances: number, engine: BackendEngine, privileged = false): MultitorCommandRequest {
   return {
     tool: 'multitor',
     action: 'init',
@@ -33,7 +33,7 @@ export function multitorInstallLaunchdCommand(engine: BackendEngine, serviceName
     tool: 'multitor',
     action: 'install-launchd',
     engine,
-    privileged: true,
+    privileged: false,
     ...(serviceName ? { payload: { serviceName } } : {}),
   };
 }
@@ -43,7 +43,7 @@ export function multitorUninstallLaunchdCommand(engine: BackendEngine, serviceNa
     tool: 'multitor',
     action: 'uninstall-launchd',
     engine,
-    privileged: true,
+    privileged: false,
     ...(serviceName ? { payload: { serviceName } } : {}),
   };
 }

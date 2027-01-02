@@ -11,7 +11,7 @@ export function DashboardTab(props: MultitorTabViewProps) {
         interfaces={props.dashboard.networkSnapshot?.interfaces ?? []}
         detectedDefaultInterface={props.dashboard.networkSnapshot?.detectedDefault ?? null}
         connectionTests={props.dashboard.connectionTests}
-        onStart={() => void props.dashboard.runRequest(multitorInitCommand(props.configState.instances, props.engine, true))}
+        onStart={() => void props.dashboard.runRequest(multitorInitCommand(props.configState.instances, props.engine, false))}
         onNewIdentity={() => void props.dashboard.runCommand('new-id')}
         onRefreshCircuits={() => void props.dashboard.runCommand('status')}
         onAutoDetectInterface={() => void props.dashboard.autoDetectInterface()}
